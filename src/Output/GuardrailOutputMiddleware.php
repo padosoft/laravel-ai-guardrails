@@ -8,12 +8,11 @@ use Closure;
 use DateTimeImmutable;
 use DateTimeZone;
 use Illuminate\Contracts\Events\Dispatcher;
-use Illuminate\Support\Collection;
 use Illuminate\Support\Facades\Log;
-use Laravel\Ai\Prompts\AgentPrompt;
-use Laravel\Ai\Responses\AgentResponse;
+use Laravel\Ai\Gateway\StepResponse;
+use Laravel\Ai\Gateway\StepResult;
+use Laravel\Ai\PendingStep;
 use Laravel\Ai\Responses\Data\ToolCall;
-use Laravel\Ai\Responses\StructuredAgentResponse;
 use Padosoft\AiGuardrails\Contracts\OutputSanitizer;
 use Padosoft\AiGuardrails\Contracts\OutputStatStore;
 use Padosoft\AiGuardrails\Contracts\PiiRedaction;
@@ -24,11 +23,15 @@ use Padosoft\AiGuardrails\Support\ControlMode;
 
 /**
  * laravel/ai agent middleware (Control C). Treats the model response as untrusted: after the model
- * runs it rewrites `$response->text` in place — sanitize (HTML/markdown) then redact PII. For a
- * StructuredAgentResponse it ALSO recursively sanitizes every string leaf of `$structured` (those
- * fields are model-produced and may be rendered in a UI). Tool calls are primarily governed by
- * Controls A/D; an OPT-IN `sanitize_tool_calls` flag (default off) additionally cleans their string
- * arguments as defense-in-depth. Each neutralisation is counted via the OutputStatStore (GET /output/stats).
+ * runs it rewrites `$response->text` in place — sanitize (HTML/markdown) then redact PII. When the
+ * step produced structured output it ALSO recursively sanitizes every string leaf of `$structured`
+ * (those fields are model-produced and may be rendered in a UI). Tool calls are primarily governed
+ * by Controls A/D; an OPT-IN `sanitize_tool_calls` flag (default off) additionally cleans their
+ * string arguments as defense-in-depth. Each neutralisation is counted via the OutputStatStore
+ * (GET /output/stats).
+ *
+ * laravel/ai 1.x hands middleware a StepResult from `$next`. Sanitization is registered with
+ * `StepResult::then()` so streamed steps are cleaned when the assembled StepResponse is available.
  *
  * Modes: `enforce` rewrites the output; `monitor` records the SAME would-sanitize stats (so an
  * operator can see what enforcement would neutralise) but returns the ORIGINAL text unchanged
@@ -46,41 +49,56 @@ final readonly class GuardrailOutputMiddleware
         private bool $sanitizeToolCalls = false,
     ) {}
 
-    public function handle(AgentPrompt $prompt, Closure $next): mixed
+    public function handle(PendingStep $step, Closure $next): mixed
     {
         // Explicit mode wins; otherwise the legacy `enabled` flag maps true→enforce, false→off.
         $mode = $this->mode ?? ($this->enabled ? ControlMode::Enforce : ControlMode::Off);
 
         // Control off → true pass-through: no sanitization, no stats.
         if (! $mode->isActive()) {
-            return $next($prompt);
+            return $next($step);
         }
 
-        $response = $next($prompt);
+        $result = $next($step);
 
         // enforce → apply the cleaned text; monitor → count what WOULD change but keep the original.
         $apply = $mode->enforces();
 
+        if ($result instanceof StepResult) {
+            return $result->then(function (StepResponse $response) use ($apply): void {
+                $this->sanitizeStepResponse($response, $apply);
+            });
+        }
+
+        if ($result instanceof StepResponse) {
+            $this->sanitizeStepResponse($result, $apply);
+        }
+
+        return $result;
+    }
+
+    /**
+     * Sanitize one assembled step response and emit a single OutputSanitized event when anything
+     * was (or, in monitor mode, would have been) neutralised.
+     */
+    private function sanitizeStepResponse(StepResponse $response, bool $apply): void
+    {
         // Accumulate every neutralised kind across text + structured so a single domain event is
         // dispatched per response (the per-kind stats are still recorded individually by the store).
         $kinds = [];
 
-        if ($response instanceof AgentResponse) {
-            $response->text = $this->clean($response->text, $apply, $kinds);
+        $response->text = $this->clean($response->text, $apply, $kinds);
 
-            // StructuredAgentResponse extends AgentResponse, so $text above is already handled; its
-            // structured fields are additional untrusted model output and must be cleaned too.
-            if ($response instanceof StructuredAgentResponse) {
-                $response->structured = $this->cleanStructured($response->structured, $apply, $kinds);
-            }
+        if (is_array($response->structured)) {
+            $response->structured = $this->cleanStructured($response->structured, $apply, $kinds);
+        }
 
-            // L3 (opt-in, default off): defense-in-depth over the model's tool-call arguments. Tool
-            // calls are normally executed and governed by Controls A/D, so this is only for hosts that
-            // render/log the arguments; in monitor mode ($apply false) the leaves are left unchanged.
-            // $response->toolCalls is always a Collection (initialised by TextResponse).
-            if ($this->sanitizeToolCalls) {
-                $response->toolCalls = $this->cleanToolCalls($response->toolCalls, $apply, $kinds);
-            }
+        // L3 (opt-in, default off): defense-in-depth over the model's tool-call arguments. Tool
+        // calls are normally executed and governed by Controls A/D, so this is only for hosts that
+        // render/log the arguments; in monitor mode ($apply false) the leaves are left unchanged.
+        // laravel/ai 1.x StepResponse::$toolCalls is a list of ToolCall objects, not a Collection.
+        if ($this->sanitizeToolCalls) {
+            $response->toolCalls = $this->cleanToolCalls($response->toolCalls, $apply, $kinds);
         }
 
         // One event per response when at least one neutralisation occurred (deduped kinds), from the
@@ -93,8 +111,6 @@ final readonly class GuardrailOutputMiddleware
                 $apply,
             ));
         }
-
-        return $response;
     }
 
     /**
@@ -205,13 +221,13 @@ final readonly class GuardrailOutputMiddleware
      * whose `$arguments` array is cleaned in place, or a plain array (lightweight callers) cleaned
      * structurally. Non-string/non-array leaves and unrecognised item shapes are left untouched.
      *
-     * @param  Collection<array-key,mixed>  $toolCalls
+     * @param  array<array-key, mixed>  $toolCalls
      * @param  list<string>  $kinds  accumulator (by ref)
-     * @return Collection<array-key,mixed>
+     * @return array<array-key, mixed>
      */
-    private function cleanToolCalls(Collection $toolCalls, bool $apply, array &$kinds): Collection
+    private function cleanToolCalls(array $toolCalls, bool $apply, array &$kinds): array
     {
-        return $toolCalls->map(function (mixed $call) use ($apply, &$kinds): mixed {
+        foreach ($toolCalls as $key => $call) {
             if ($call instanceof ToolCall) {
                 $cleaned = $this->cleanStructured($call->arguments, $apply, $kinds);
                 // In monitor mode ($apply false) stats are recorded above but the object must not
@@ -220,15 +236,15 @@ final readonly class GuardrailOutputMiddleware
                     $call->arguments = $cleaned;
                 }
 
-                return $call;
+                continue;
             }
 
             if (is_array($call)) {
-                return $this->cleanStructured($call, $apply, $kinds);
+                $toolCalls[$key] = $this->cleanStructured($call, $apply, $kinds);
             }
+        }
 
-            return $call;
-        });
+        return $toolCalls;
     }
 
     /**

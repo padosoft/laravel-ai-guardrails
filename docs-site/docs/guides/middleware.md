@@ -26,7 +26,7 @@ final class SupportAgent implements Agent, HasMiddleware
 }
 ```
 
-`GuardrailInputMiddleware` **refuses without ever invoking the model** when a prompt is blocked, and audits every attempt. `GuardrailOutputMiddleware` rewrites the response text and structured-output fields in place.
+`GuardrailInputMiddleware` **refuses without ever invoking the model** when a prompt is blocked, and audits every attempt. On `laravel/ai` 1.x, middleware wraps each generation step; Control B screens the first step of the run and lets later tool-loop steps pass through. `GuardrailOutputMiddleware` rewrites the step response text and structured-output fields in place.
 
 ## Order matters
 

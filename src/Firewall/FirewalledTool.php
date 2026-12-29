@@ -99,7 +99,13 @@ final readonly class FirewalledTool implements Tool
             }
         }
 
-        return $this->delegate->handle(new Request($scoped));
+        // Preserve laravel/ai 1.x correlation IDs so the delegate still sees the provider
+        // tool-call id (idempotency) and the invocation id (event correlation).
+        return $this->delegate->handle(new Request(
+            $scoped,
+            $request->toolCallId(),
+            $request->toolInvocationId(),
+        ));
     }
 
     /**

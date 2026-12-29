@@ -11,7 +11,7 @@ description: Requirements, optional dependencies, and publishing.
 |---|---|
 | PHP | `^8.3` (CI tests 8.3 / 8.4 / 8.5) |
 | Laravel | `13.x` |
-| `laravel/ai` | `^0.8` \| `^0.9` \| `^0.10` \| `^0.11` |
+| `laravel/ai` | `^1.0` |
 | `ext-mbstring` | required |
 | `ext-intl` | suggested — enables NFKC Unicode normalization (graceful fallback without it) |
 
@@ -31,10 +31,10 @@ Each integration is `suggest`-only and guarded by `class_exists` with null-objec
 
 | Package | Enables |
 |---|---|
-| `padosoft/laravel-flow` | Control D — the HITL approval bridge (`approvalGate()`) |
-| `padosoft/laravel-pii-redactor` | PII redaction in Control C + audit-hygiene `redact` mode |
+| `padosoft/laravel-flow` | Control D — the HITL approval bridge (`approvalGate()`). `^2.6` on PHP 8.3/8.4, `^3.1` on PHP 8.5 |
+| `padosoft/laravel-pii-redactor` | PII redaction in Control C + audit-hygiene `redact` mode (`^2.0`) |
 | `ezyang/htmlpurifier` | HTMLPurifier-grade `html_mode=allowlist` in Control C |
-| `laravel/mcp` | The MCP server surface (`screen_prompt`, `sanitize_output`, `recent_injection_audit`) |
+| `laravel/mcp` | The MCP server surface (`screen_prompt`, `sanitize_output`, `recent_injection_audit`) (`^1.4`) |
 
 ```bash
 composer require padosoft/laravel-flow          # Control D

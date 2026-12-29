@@ -6,10 +6,9 @@ namespace Padosoft\AiGuardrails\Tests\Feature;
 
 use Illuminate\Contracts\Events\Dispatcher;
 use Illuminate\Support\Facades\Event;
-use Laravel\Ai\Responses\Data\Meta;
+use Laravel\Ai\Gateway\StepResponse;
+use Laravel\Ai\Gateway\StepResult;
 use Laravel\Ai\Responses\Data\ToolCall;
-use Laravel\Ai\Responses\Data\Usage;
-use Laravel\Ai\Responses\StructuredAgentResponse;
 use Mockery\Adapter\Phpunit\MockeryPHPUnitIntegration;
 use Padosoft\AiGuardrails\Contracts\OutputStatStore;
 use Padosoft\AiGuardrails\Contracts\PiiRedaction;
@@ -22,8 +21,8 @@ use Padosoft\AiGuardrails\Output\NullPiiRedaction;
 use Padosoft\AiGuardrails\Output\OutputStatKind;
 use Padosoft\AiGuardrails\Output\PiiRedactionReport;
 use Padosoft\AiGuardrails\Support\ControlMode;
-use Padosoft\AiGuardrails\Tests\Doubles\AgentPromptFactory;
-use Padosoft\AiGuardrails\Tests\Doubles\AgentResponseFactory;
+use Padosoft\AiGuardrails\Tests\Doubles\PendingStepFactory;
+use Padosoft\AiGuardrails\Tests\Doubles\StepResponseFactory;
 use Padosoft\AiGuardrails\Tests\TestCase;
 
 final class GuardrailOutputMiddlewareTest extends TestCase
@@ -35,12 +34,30 @@ final class GuardrailOutputMiddlewareTest extends TestCase
         $middleware = new GuardrailOutputMiddleware(new HtmlMarkdownSanitizer, new NullPiiRedaction);
 
         $response = $middleware->handle(
-            AgentPromptFactory::make('hi'),
-            static fn ($prompt) => AgentResponseFactory::make('<script>x</script> ![img](http://evil.test/leak)'),
+            PendingStepFactory::make('hi'),
+            static fn ($step) => StepResponseFactory::make('<script>x</script> ![img](http://evil.test/leak)'),
         );
 
+        self::assertInstanceOf(StepResponse::class, $response);
         self::assertStringContainsString('&lt;script&gt;', $response->text);
         self::assertStringNotContainsString('evil.test', $response->text);
+    }
+
+    public function test_sanitizes_a_step_result_via_then_callback(): void
+    {
+        // Production laravel/ai 1.x middleware receives a StepResult from $next, not a bare response.
+        $middleware = new GuardrailOutputMiddleware(new HtmlMarkdownSanitizer, new NullPiiRedaction);
+        $inner = StepResponseFactory::make('<script>x</script>');
+
+        $result = $middleware->handle(
+            PendingStepFactory::make('hi'),
+            static fn ($step) => new StepResult($inner),
+        );
+
+        self::assertInstanceOf(StepResult::class, $result);
+        $response = $result->response();
+        self::assertInstanceOf(StepResponse::class, $response);
+        self::assertStringContainsString('&lt;script&gt;', $response->text);
     }
 
     public function test_composes_sanitize_then_pii_redaction(): void
@@ -56,8 +73,8 @@ final class GuardrailOutputMiddlewareTest extends TestCase
         $middleware = new GuardrailOutputMiddleware(new HtmlMarkdownSanitizer, $pii);
 
         $response = $middleware->handle(
-            AgentPromptFactory::make('hi'),
-            static fn ($prompt) => AgentResponseFactory::make('contact john@example.com'),
+            PendingStepFactory::make('hi'),
+            static fn ($step) => StepResponseFactory::make('contact john@example.com'),
         );
 
         self::assertStringContainsString('[email]', $response->text);
@@ -67,21 +84,19 @@ final class GuardrailOutputMiddlewareTest extends TestCase
     {
         $middleware = new GuardrailOutputMiddleware(new HtmlMarkdownSanitizer, new NullPiiRedaction);
 
-        $structured = new StructuredAgentResponse(
-            'inv-1',
-            ['summary' => '<script>x</script>', 'nested' => ['link' => '![a](http://evil.test/leak)']],
+        $structured = StepResponseFactory::make(
             'plain <b>text</b>',
-            new Usage,
-            new Meta,
+            ['summary' => '<script>x</script>', 'nested' => ['link' => '![a](http://evil.test/leak)']],
         );
 
         $response = $middleware->handle(
-            AgentPromptFactory::make('hi'),
-            static fn ($prompt) => $structured,
+            PendingStepFactory::make('hi'),
+            static fn ($step) => $structured,
         );
 
-        self::assertInstanceOf(StructuredAgentResponse::class, $response);
+        self::assertInstanceOf(StepResponse::class, $response);
         self::assertStringContainsString('&lt;b&gt;', $response->text); // text field escaped
+        self::assertIsArray($response->structured);
         self::assertStringContainsString('&lt;script&gt;', $response->structured['summary']);
         self::assertStringNotContainsString('evil.test', $response->structured['nested']['link']);
     }
@@ -90,30 +105,34 @@ final class GuardrailOutputMiddlewareTest extends TestCase
     {
         // By DEFAULT (sanitize_tool_calls off): Control C only rewrites text/structured; the model's
         // tool calls are governed by Controls A (firewall) and D (HITL), not sanitized here.
-        $response = AgentResponseFactory::make('<script>x</script>');
-        $response->toolCalls = collect(['refund' => ['amount' => '<b>10</b>']]);
-
-        $out = (new GuardrailOutputMiddleware(new HtmlMarkdownSanitizer, new NullPiiRedaction))->handle(
-            AgentPromptFactory::make('hi'),
-            static fn ($prompt) => $response,
+        $response = StepResponseFactory::make(
+            '<script>x</script>',
+            toolCalls: [['amount' => '<b>10</b>']],
         );
 
-        self::assertSame(['refund' => ['amount' => '<b>10</b>']], $out->toolCalls->all()); // untouched
+        $out = (new GuardrailOutputMiddleware(new HtmlMarkdownSanitizer, new NullPiiRedaction))->handle(
+            PendingStepFactory::make('hi'),
+            static fn ($step) => $response,
+        );
+
+        self::assertSame([['amount' => '<b>10</b>']], $out->toolCalls); // untouched
         self::assertStringContainsString('&lt;script&gt;', $out->text); // text still sanitized
     }
 
     public function test_tool_call_arguments_sanitized_when_opted_in(): void
     {
         // L3 opt-in: string leaves of the tool-call arguments are cleaned (plain-array shape).
-        $response = AgentResponseFactory::make('hi');
-        $response->toolCalls = collect(['refund' => ['amount' => '<b>10</b>', 'note' => ['deep' => '<script>x</script>']]]);
-
-        $out = (new GuardrailOutputMiddleware(new HtmlMarkdownSanitizer, new NullPiiRedaction, sanitizeToolCalls: true))->handle(
-            AgentPromptFactory::make('hi'),
-            static fn ($prompt) => $response,
+        $response = StepResponseFactory::make(
+            'hi',
+            toolCalls: [['amount' => '<b>10</b>', 'note' => ['deep' => '<script>x</script>']]],
         );
 
-        $args = $out->toolCalls->all()['refund'];
+        $out = (new GuardrailOutputMiddleware(new HtmlMarkdownSanitizer, new NullPiiRedaction, sanitizeToolCalls: true))->handle(
+            PendingStepFactory::make('hi'),
+            static fn ($step) => $response,
+        );
+
+        $args = $out->toolCalls[0];
         self::assertStringContainsString('&lt;b&gt;', $args['amount']);
         self::assertStringContainsString('&lt;script&gt;', $args['note']['deep']); // nested leaf cleaned
     }
@@ -121,23 +140,27 @@ final class GuardrailOutputMiddlewareTest extends TestCase
     public function test_tool_call_object_arguments_sanitized_when_opted_in(): void
     {
         // Production shape: a ToolCall object whose ->arguments array is cleaned in place.
-        $response = AgentResponseFactory::make('hi');
-        $response->toolCalls = collect([new ToolCall('id-1', 'refund', ['memo' => '<i>x</i>'])]);
-
-        $out = (new GuardrailOutputMiddleware(new HtmlMarkdownSanitizer, new NullPiiRedaction, sanitizeToolCalls: true))->handle(
-            AgentPromptFactory::make('hi'),
-            static fn ($prompt) => $response,
+        $response = StepResponseFactory::make(
+            'hi',
+            toolCalls: [new ToolCall('id-1', 'refund', ['memo' => '<i>x</i>'])],
         );
 
-        self::assertStringContainsString('&lt;i&gt;', $out->toolCalls->first()->arguments['memo']);
+        $out = (new GuardrailOutputMiddleware(new HtmlMarkdownSanitizer, new NullPiiRedaction, sanitizeToolCalls: true))->handle(
+            PendingStepFactory::make('hi'),
+            static fn ($step) => $response,
+        );
+
+        self::assertStringContainsString('&lt;i&gt;', $out->toolCalls[0]->arguments['memo']);
     }
 
     public function test_tool_calls_not_mutated_in_monitor_mode(): void
     {
         // Monitor records would-sanitize stats but must NOT rewrite tool-call args (shadow rollout).
         $stats = new ArrayOutputStatStore;
-        $response = AgentResponseFactory::make('hi');
-        $response->toolCalls = collect(['refund' => ['amount' => '<b>10</b>']]);
+        $response = StepResponseFactory::make(
+            'hi',
+            toolCalls: [['amount' => '<b>10</b>']],
+        );
 
         $out = (new GuardrailOutputMiddleware(
             new HtmlMarkdownSanitizer,
@@ -145,9 +168,9 @@ final class GuardrailOutputMiddlewareTest extends TestCase
             stats: $stats,
             mode: ControlMode::Monitor,
             sanitizeToolCalls: true,
-        ))->handle(AgentPromptFactory::make('hi'), static fn ($prompt) => $response);
+        ))->handle(PendingStepFactory::make('hi'), static fn ($step) => $response);
 
-        self::assertSame(['refund' => ['amount' => '<b>10</b>']], $out->toolCalls->all()); // unchanged
+        self::assertSame([['amount' => '<b>10</b>']], $out->toolCalls); // unchanged
         self::assertGreaterThan(0, $stats->count()); // but the would-sanitize stat was recorded
     }
 
@@ -158,8 +181,7 @@ final class GuardrailOutputMiddlewareTest extends TestCase
         $original = new ToolCall('id-1', 'refund', ['memo' => '<i>x</i>']);
         $originalArgs = $original->arguments;
 
-        $response = AgentResponseFactory::make('hi');
-        $response->toolCalls = collect([$original]);
+        $response = StepResponseFactory::make('hi', toolCalls: [$original]);
 
         $out = (new GuardrailOutputMiddleware(
             new HtmlMarkdownSanitizer,
@@ -167,9 +189,9 @@ final class GuardrailOutputMiddlewareTest extends TestCase
             stats: $stats,
             mode: ControlMode::Monitor,
             sanitizeToolCalls: true,
-        ))->handle(AgentPromptFactory::make('hi'), static fn ($prompt) => $response);
+        ))->handle(PendingStepFactory::make('hi'), static fn ($step) => $response);
 
-        $call = $out->toolCalls->first();
+        $call = $out->toolCalls[0];
         self::assertSame($originalArgs, $call->arguments); // exact same array reference — not replaced
         self::assertSame('<i>x</i>', $call->arguments['memo']); // HTML not escaped
         self::assertGreaterThan(0, $stats->count()); // would-sanitize stat recorded
@@ -180,8 +202,8 @@ final class GuardrailOutputMiddlewareTest extends TestCase
         $middleware = new GuardrailOutputMiddleware(new HtmlMarkdownSanitizer, new NullPiiRedaction, enabled: false);
 
         $response = $middleware->handle(
-            AgentPromptFactory::make('hi'),
-            static fn ($prompt) => AgentResponseFactory::make('<b>raw</b>'),
+            PendingStepFactory::make('hi'),
+            static fn ($step) => StepResponseFactory::make('<b>raw</b>'),
         );
 
         self::assertSame('<b>raw</b>', $response->text);
@@ -200,8 +222,8 @@ final class GuardrailOutputMiddlewareTest extends TestCase
         $middleware = new GuardrailOutputMiddleware(new HtmlMarkdownSanitizer, $pii, stats: $stats);
 
         $middleware->handle(
-            AgentPromptFactory::make('hi'),
-            static fn ($prompt) => AgentResponseFactory::make('<b>hi</b> ![x](http://evil.test/leak) john@example.com'),
+            PendingStepFactory::make('hi'),
+            static fn ($step) => StepResponseFactory::make('<b>hi</b> ![x](http://evil.test/leak) john@example.com'),
         );
 
         $totals = $stats->totals();
@@ -216,8 +238,8 @@ final class GuardrailOutputMiddlewareTest extends TestCase
         $middleware = new GuardrailOutputMiddleware(new HtmlMarkdownSanitizer, new NullPiiRedaction, stats: $stats);
 
         $middleware->handle(
-            AgentPromptFactory::make('hi'),
-            static fn ($prompt) => AgentResponseFactory::make('a perfectly clean sentence'),
+            PendingStepFactory::make('hi'),
+            static fn ($step) => StepResponseFactory::make('a perfectly clean sentence'),
         );
 
         self::assertSame(0, $stats->count());
@@ -252,8 +274,8 @@ final class GuardrailOutputMiddlewareTest extends TestCase
         $middleware = new GuardrailOutputMiddleware(new HtmlMarkdownSanitizer, new NullPiiRedaction, stats: $throwingStore);
 
         $response = $middleware->handle(
-            AgentPromptFactory::make('hi'),
-            static fn ($prompt) => AgentResponseFactory::make('<script>x</script>'),
+            PendingStepFactory::make('hi'),
+            static fn ($step) => StepResponseFactory::make('<script>x</script>'),
         );
 
         self::assertStringContainsString('&lt;script&gt;', $response->text);
@@ -295,8 +317,8 @@ final class GuardrailOutputMiddlewareTest extends TestCase
         );
 
         $middleware->handle(
-            AgentPromptFactory::make('hi'),
-            static fn ($p) => AgentResponseFactory::make('contact john@example.com or call 555-1234'),
+            PendingStepFactory::make('hi'),
+            static fn ($p) => StepResponseFactory::make('contact john@example.com or call 555-1234'),
         );
 
         // (a) pii_redaction total == 2 + 1 == 3
@@ -346,8 +368,8 @@ final class GuardrailOutputMiddlewareTest extends TestCase
         );
 
         $middleware->handle(
-            AgentPromptFactory::make('hi'),
-            static fn ($p) => AgentResponseFactory::make('some sensitive text'),
+            PendingStepFactory::make('hi'),
+            static fn ($p) => StepResponseFactory::make('some sensitive text'),
         );
 
         // pii_redaction total == 1 (the single aggregate null-detector row)
@@ -396,8 +418,8 @@ final class GuardrailOutputMiddlewareTest extends TestCase
         );
 
         $middleware->handle(
-            AgentPromptFactory::make('hi'),
-            static fn ($p) => AgentResponseFactory::make('clean text'),
+            PendingStepFactory::make('hi'),
+            static fn ($p) => StepResponseFactory::make('clean text'),
         );
 
         // No stats written, no event dispatched.

@@ -2,6 +2,19 @@
 
 > Pass this file into every new session and every sub-agent. Date entries `YYYY-MM-DD`.
 
+## 2026-12-29
+
+### laravel/ai 1.x middleware contract (VERIFIED against v1.7.0 source)
+- Latest stable on Packagist/GitHub is **v1.7.0**. Constraint for this package: `"laravel/ai": "^1.0"`.
+- Agent middleware now wraps **each generation step**: `handle(PendingStep $step, Closure $next)`. `$next($step)` returns a `StepResult`. Middleware must return a `StepResult` or a `StepResponse`; anything else throws `LogicException`.
+- Control B refusal: return `new StepResponse($text, [], FinishReason::Stop, new TextUsage, new Meta)` without calling `$next`. Do **not** return `AgentResponse`.
+- The user prompt is no longer `$prompt->prompt`. Read the last `MessageRole::User` message on `PendingStep::$messages`. Screen only `$step->isFirstStep()` so tool-loop follow-up steps do not re-audit the same inbound prompt.
+- Control C: `$next` returns `StepResult`. Register sanitization with `$result->then(fn (StepResponse $response) => ...)`. `StepResponse::$toolCalls` is `ToolCall[]`, `$structured` is `?array`, `$text` remains public-mutable.
+- `AgentResponse` / `TextResponse` now take `TextUsage`, not `Usage`. `Usage` only has `inputTokens`/`outputTokens`.
+- `Laravel\Ai\Tools\Request` gained optional `$toolCallId` and `$toolInvocationId`. When the firewall rebuilds a Request with scoped arguments it must copy those IDs through.
+- laravel/ai 1.0 conflicts with `laravel/mcp` `<1.0`. MCP tools in this package still extend `Laravel\Mcp\Server\Tool` and `Mcp::local()` still exists in mcp 1.4.
+- `padosoft/laravel-flow` **v3.1.0 requires PHP `^8.5`**. This package still supports PHP `^8.3`, so require-dev is `^2.6|^3.1` (2.6 on 8.3/8.4 CI, 3.1 on 8.5). `approvalGate()` is unchanged on 3.1.
+
 ## 2026-06-16
 
 ### Environment (this machine)

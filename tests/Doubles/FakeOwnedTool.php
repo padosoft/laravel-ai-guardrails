@@ -15,6 +15,10 @@ final class FakeOwnedTool implements Tool
     /** @var array<string,mixed>|null Captured args from the last handle() call. */
     public ?array $received = null;
 
+    public ?string $receivedToolCallId = null;
+
+    public ?string $receivedToolInvocationId = null;
+
     public function description(): Stringable|string
     {
         return 'Issue a refund for an order.';
@@ -23,6 +27,8 @@ final class FakeOwnedTool implements Tool
     public function handle(Request $request): Stringable|string
     {
         $this->received = $request->toArray();
+        $this->receivedToolCallId = $request->toolCallId();
+        $this->receivedToolInvocationId = $request->toolInvocationId();
 
         return 'ok';
     }
