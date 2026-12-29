@@ -2,6 +2,14 @@
 
 > Resume point after any interruption. Date entries `YYYY-MM-DD`.
 
+## 2026-12-29
+
+### laravel/ai 1.x compatibility (branch `cursor/laravel-ai-1x-compat-1b5a`)
+- [x] Verified latest stable `laravel/ai` is v1.7.0. Dropped 0.x support (middleware API incompatible) → proposed release **v2.0.0**.
+- [x] Adapted Control B/C middleware, firewall Request IDs, tests, README, CHANGELOG, docs-site matrix.
+- [x] Local: 598 tests / 1808 assertions GREEN; PHPStan level 8 clean; Pint clean; composer validate --strict OK (PHP 8.3.6, laravel/ai v1.7.0, flow v2.6.0).
+- [ ] PR opened; wait CI. Do not tag or merge.
+
 ## 2026-06-16
 
 ### Task -1 — Governance bootstrap (IN PROGRESS, branch `feature/governance-bootstrap`)

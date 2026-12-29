@@ -73,6 +73,20 @@
 | **D** | **HITL Bridge** | Routes destructive tool calls (refund/delete/email) through `laravel-flow`'s `approvalGate()` — a human approves before the action runs. | Unauthorized destructive actions |
 | **P** | **Provenance Gate** | Refuses a tool call the model decided on **while reading material nobody here wrote** — regardless of which tool it is. Reads tiers the host records at ingest; default-OFF, because it is only as good as that labelling. | Indirect prompt injection via retrieved content |
 
+## Compatibility
+
+| Requirement | Version |
+|---|---|
+| PHP | `^8.3` (CI tests 8.3 / 8.4 / 8.5) |
+| Laravel | `13.x` |
+| `laravel/ai` | `^1.0` (tested against 1.7) |
+| `ext-mbstring` | required |
+| `padosoft/laravel-flow` | optional, `^2.6` on PHP 8.3/8.4 and `^3.1` on PHP 8.5 (`approvalGate()` HITL bridge) |
+| `padosoft/laravel-pii-redactor` | optional, `^2.0` |
+| `laravel/mcp` | optional, `^1.4` |
+
+`laravel/ai` 0.x is no longer supported. Version 2.0.0 of this package targets the 1.x agent-middleware contract (`PendingStep` / `StepResponse`). Hosts still on `laravel/ai` 0.11 should stay on `padosoft/laravel-ai-guardrails` 1.x.
+
 ## Quick start
 
 > Junior-proof. Five steps.
@@ -80,7 +94,7 @@
 **1. Install**
 
 ```bash
-composer require padosoft/laravel-ai-guardrails
+composer require padosoft/laravel-ai-guardrails:^2.0
 ```
 
 **2. Publish the config**
@@ -151,7 +165,7 @@ final class SupportAgent implements Agent, HasMiddleware
 }
 ```
 
-`GuardrailInputMiddleware` **refuses without ever invoking the model** when a prompt is blocked, and audits every attempt. `GuardrailOutputMiddleware` rewrites the response text (and the structured-output fields) in place — tool calls are left to Controls A/D.
+`GuardrailInputMiddleware` **refuses without ever invoking the model** when a prompt is blocked, and audits every attempt. On `laravel/ai` 1.x it screens the first generation step of a run (`PendingStep::isFirstStep()`). `GuardrailOutputMiddleware` rewrites the step response text (and the structured-output fields) in place — tool calls are left to Controls A/D.
 
 ## Artisan surface
 

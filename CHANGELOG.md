@@ -6,6 +6,33 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); ver
 
 ---
 
+## v2.0.0 — 2026-12-29
+
+Theme: **laravel/ai 1.x**. The 0.x line of the official SDK is no longer supported. Hosts on `laravel/ai` 1.x (including products already on `^1.6`) can adopt this release; hosts still on 0.11 stay on guardrails 1.x.
+
+### Breaking changes
+
+- **`laravel/ai` constraint is `^1.0`.** The previous range `^0.8|^0.9|^0.10|^0.11` is gone. Dual support was not viable: 1.0 rewrote agent middleware from `handle(AgentPrompt, Closure)` to `handle(PendingStep, Closure)`, and middleware must now return a `StepResult` or a `StepResponse`.
+- **Control B / Control C middleware signatures changed** to the 1.x contract. Agents that type-hint the old `AgentPrompt` argument must update.
+- **Refusal responses are `Laravel\Ai\Gateway\StepResponse`**, constructed with `TextUsage` (the 1.x replacement for the old `Usage` argument on text/agent responses).
+- **Control C sanitizes `StepResponse`**, whose `$toolCalls` is a list of `ToolCall` objects rather than the 0.x `AgentResponse` Collection.
+
+### Changed
+
+- Control B screens only the first generation step of a run (`PendingStep::isFirstStep()`), reading the last user-role message on that step. Later tool-loop steps pass through so the same inbound prompt is not re-audited.
+- Control C registers sanitization on `StepResult::then()` so streamed steps are cleaned when the assembled `StepResponse` is available.
+- The tool firewall preserves laravel/ai 1.x `Request::toolCallId()` and `Request::toolInvocationId()` when it rebuilds the scoped request.
+- require-dev aligned with the current Padosoft stack: `laravel/mcp` `^1.4`, `padosoft/laravel-pii-redactor` `^2.0`, `padosoft/laravel-flow` `^2.6|^3.1`. Flow 3.1 requires PHP 8.5, so the 8.3/8.4 CI legs resolve 2.6 and the 8.5 leg resolves 3.1. The HITL `approvalGate()` bridge is unchanged.
+
+### Upgrade notes
+
+1. Upgrade the host to `laravel/ai` `^1.0` (and `laravel/mcp` `^1.0` if MCP is used — AI 1.0 conflicts with MCP below 1.0).
+2. `composer require padosoft/laravel-ai-guardrails:^2.0`.
+3. Keep declaring `GuardrailInputMiddleware` and `GuardrailOutputMiddleware` on `HasMiddleware::middleware()`. No agent wiring change beyond the SDK upgrade.
+4. If you constructed `AgentResponse` / `Usage` yourself in tests around these middlewares, switch to `PendingStep` / `StepResponse` / `TextUsage`.
+
+---
+
 ## v1.5.0 — 2026-08-26
 
 Theme: **somewhere to read Control P** — v1.4.0 shipped the gate and the event; this ships the log, the endpoint and the overview row, so a monitor rollout can actually be watched.

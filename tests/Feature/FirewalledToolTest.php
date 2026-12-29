@@ -42,6 +42,21 @@ final class FirewalledToolTest extends TestCase
         self::assertSame('A1', $tool->received['order_id']);
     }
 
+    public function test_preserves_laravel_ai_tool_call_correlation_ids(): void
+    {
+        $tool = new FakeOwnedTool;
+
+        $this->wrap($tool)->handle(new Request(
+            ['order_id' => 'A1', 'user_id' => '999'],
+            'call_abc',
+            'inv_xyz',
+        ));
+
+        self::assertSame('call_abc', $tool->receivedToolCallId);
+        self::assertSame('inv_xyz', $tool->receivedToolInvocationId);
+        self::assertSame('42', $tool->received['user_id']);
+    }
+
     public function test_rejects_unknown_argument_without_delegating(): void
     {
         $tool = new FakeOwnedTool;
